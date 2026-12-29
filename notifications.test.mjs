@@ -20,30 +20,37 @@ function setup(slots = [{ day: 0, time: '15:00', from: MONDAY }]) {
 }
 const lessonOf = (state, ownerId, date = MONDAY) =>
   L.occurrences(state, L.KIND.BIOLOGY, date, date).find((lesson) => lesson.ownerId === ownerId);
+const textOf = ({ title, body }) => (body === undefined ? title : `${title} | ${body}`);
 const onMonday = (state, now = MORNING) => upcomingLessons(state, now)
-  .filter(({ at }) => at < lessonStart('2026-01-06', '00:00')).map(({ time }) => time);
+  .filter(({ at }) => at < lessonStart('2026-01-06', '00:00')).map(textOf);
 
 test('held and cancelled lessons are left out, a moved one counts at its new time', () => {
   const state = setup();
-  assert.deepEqual(onMonday(state), ['15:00', '15:00']);
+  assert.deepEqual(onMonday(state), ['Заняття о 15:00 | A', 'Заняття о 15:00 | B']);
   L.markLesson(state, lessonOf(state, 'a'), L.STATUS.CANCELLED);
-  assert.deepEqual(onMonday(state), ['15:00']);
+  assert.deepEqual(onMonday(state), ['Заняття о 15:00 | B']);
   L.moveLesson(state, lessonOf(state, 'b'), MONDAY, '17:30');
-  assert.deepEqual(onMonday(state), ['17:30']);
+  assert.deepEqual(onMonday(state), ['Заняття о 17:30 | B']);
   L.markLesson(state, lessonOf(state, 'b'), L.STATUS.HELD);
   L.clearStatus(state, lessonOf(state, 'a'));
   L.markLesson(state, lessonOf(state, 'a'), L.STATUS.HELD);
   assert.deepEqual(onMonday(state), []);
 });
 
-test('waltz counts only with a time, the timetable never', () => {
+test('waltz and the timetable never give reminders', () => {
   const state = setup([]);
   state.waltz.slots.push({ day: 0, time: '12:00', from: MONDAY });
-  state.waltz.lessons['2026-01-06'] = { marks: {}, note: 'x' };
   L.saveTimetableRow(state, { day: 0, start: '10:00', end: '11:00', pupils: 'C', format: '' });
-  const lessons = upcomingLessons(state, MORNING);
-  assert.deepEqual(lessons[0], { at: MORNING + 4 * HOUR, time: '12:00', isWaltz: true });
-  assert.equal(lessons.length, 9); // Mondays within 60 days.
+  assert.deepEqual(upcomingReminders(state, MORNING), []);
+});
+
+test('a lesson moved to another date is reminded about on the new date only', () => {
+  const state = setup();
+  L.moveLesson(state, lessonOf(state, 'a'), '2026-01-07', '17:30');
+  assert.deepEqual(onMonday(state), ['Заняття о 15:00 | B']);
+  const moved = upcomingLessons(state, MORNING).filter(({ at }) => L.toIso(new Date(at)) === '2026-01-07');
+  assert.deepEqual(moved, [{ at: lessonStart('2026-01-07', '17:30'), id: 'a', title: 'Заняття о 17:30', body: 'A' }]);
+  assert.ok(startTimes(upcomingReminders(state, MORNING)).includes(lessonStart('2026-01-07', '17:30')));
 });
 
 test('started lessons are dropped, lessons at one time are one start', () => {
@@ -67,9 +74,9 @@ test('tax reminders: 10:00 local time, own text, only within 60 days', () => {
   const taxes = upcomingTaxes(state, lessonStart('2026-12-31', '08:00'));
   assert.deepEqual(taxes.map(({ at }) => at + 15 * MINUTE),
     ['2027-01-26', '2027-02-08', '2027-02-14', '2027-02-18'].map((date) => lessonStart(date, '10:30')));
-  const declaration = 'Декларація: подати до 9 лютого';
-  const payment = 'Податки: сплатити до 19 лютого';
-  assert.deepEqual(taxes.map(({ text }) => text), [declaration, declaration, payment, payment]);
+  const declaration = 'Декларація до 9 лютого';
+  const payment = 'Податки до 19 лютого';
+  assert.deepEqual(taxes.map(textOf), [declaration, declaration, payment, payment]);
   assert.equal(upcomingTaxes(state, lessonStart('2026-12-09', '08:00')).length, 1);
   assert.equal(upcomingTaxes(state, lessonStart('2027-02-08', '10:15')).length, 2);
   const list = upcomingReminders(state, lessonStart('2026-12-31', '08:00'));
@@ -89,16 +96,24 @@ test('tax reminders stay at 10:00 after a DST change', () => {
   }
 });
 
-test('the saved list has only what the text needs: no names, group titles or sums', () => {
-  const state = setup();
-  state.groups.push({ id: 'g', name: 'GROUP', slots: [{ day: 1, time: '16:00', from: MONDAY }] });
-  Object.assign(state.students[0], { type: L.TYPE.GROUP, groupId: 'g' });
-  state.waltz.slots.push({ day: 0, time: '12:00', from: MONDAY });
-  state.payments.push({ date: '2025-12-31', amount: 15550 });
-  const list = upcomingReminders(state, MORNING);
-  assert.ok(list.some(({ time }) => time === '16:00'));
-  assert.deepEqual([...new Set(list.map((entry) => Object.keys(entry).join()))].sort(), ['at,text', 'at,time,isWaltz']);
-  assert.doesNotMatch(JSON.stringify(list), /GROUP|"[AB]"|933|₴/);
+test('a group lesson lists its members by name without absent ones, never the group title', () => {
+  const state = setup([]);
+  state.groups.push({ id: 'g', name: 'GROUP', slots: [{ day: 0, time: '16:00', from: MONDAY }] });
+  const [first, second] = state.students;
+  Object.assign(first, { name: 'Їжак', type: L.TYPE.GROUP, groupId: 'g' });
+  Object.assign(second, { name: 'Іван', type: L.TYPE.GROUP, groupId: 'g' });
+  assert.deepEqual(onMonday(state), ['Групове заняття о 16:00 | Іван, Їжак']);
+  L.setAttendance(state, lessonOf(state, 'g'), 'b', L.ATTENDANCE.EXCUSED);
+  assert.deepEqual(onMonday(state), ['Групове заняття о 16:00 | Їжак']);
+  L.setAttendance(state, lessonOf(state, 'g'), 'a', L.ATTENDANCE.UNEXCUSED);
+  assert.deepEqual(onMonday(state), ['Групове заняття о 16:00']);
+  L.setAttendance(state, lessonOf(state, 'g'), 'a', L.ATTENDANCE.FREE);
+  first.name = 'Марія';
+  assert.deepEqual(onMonday(state), ['Групове заняття о 16:00 | Марія']);
+  second.groupId = null;
+  L.moveLesson(state, lessonOf(state, 'g'), MONDAY, '18:00');
+  assert.deepEqual(onMonday(state), ['Групове заняття о 18:00 | Марія']);
+  assert.doesNotMatch(JSON.stringify(upcomingLessons(state, MORNING)), /GROUP/);
 });
 
 // --- Service worker: run as a classic script with a fake browser ---
@@ -123,24 +138,27 @@ function worker(caches, now, windows = []) {
   const scope = 'https://x.test/app/';
   const self = {
     addEventListener: (name, handler) => { handlers[name] = handler; },
-    registration: { scope, showNotification: async (title, options) => { assert.deepEqual(Object.keys(options), ['icon']); shown.push(title); } },
+    registration: { scope, showNotification: async (title, { body }) => { shown.push(textOf({ title, body })); } },
     clients: { matchAll: async () => windows, openWindow: async (url) => { opened.push(url); } },
   };
-  const context = { self, caches, Date: { now: () => now }, URL, Response, console: { error() {} } };
-  vm.runInNewContext(readFileSync(new URL('./sw.js', import.meta.url), 'utf8'), context);
+  vm.runInNewContext(readFileSync(new URL('./sw.js', import.meta.url), 'utf8'),
+    { self, caches, Date: { now: () => now }, URL, Response, console: { error() {} } });
   const fire = async (name, extra) => {
     let work;
     handlers[name]({ waitUntil: (promise) => { work = promise; }, ...extra });
     await work;
   };
-  return { fire, shown, opened, context };
+  return { fire, shown, opened };
 }
 
-async function phoneWith(list) {
+async function phoneWith(list, shownBefore = []) {
   const caches = fakeCaches();
   const store = await caches.open('lesson-reminders');
-  await store.put('lessons.json', new Response(JSON.stringify(list)));
+  const save = (entries) => store.put('lessons.json', new Response(JSON.stringify(entries)));
+  await save(list);
+  await store.put('shown.json', new Response(JSON.stringify(shownBefore)));
   return {
+    save,
     push: async (now) => {
       const { fire, shown } = worker(caches, now);
       await fire('push');
@@ -152,54 +170,39 @@ async function phoneWith(list) {
 }
 const pushText = async (list, now) => (await phoneWith(list)).push(now);
 const at = (time) => lessonStart(MONDAY, time);
-const lesson = (time) => ({ at: at(time), time, isWaltz: false });
-const waltz = (time) => ({ at: at(time), time, isWaltz: true });
-const tax = { at: at('10:15'), text: 'Податки: сплатити до 19 лютого' };
+const lesson = (time, name = 'Марія') => ({ at: at(time), id: name, title: `Заняття о ${time}`, body: name });
+const tax = { at: at('10:15'), id: 'tax', title: 'Податки до 19 лютого' };
 
-test('push text: a lesson, waltz, taxes, nothing due', async () => {
-  assert.deepEqual(await pushText([lesson('16:00')], at('15:45')), ['Заняття о 16:00, через 15 хвилин']);
-  assert.deepEqual(await pushText([waltz('12:00')], at('11:45')), ['Вальс о 12:00, через 15 хвилин']);
-  assert.deepEqual(await pushText([tax], at('10:00')), ['Податки: сплатити до 19 лютого']);
-  assert.deepEqual(await pushText([lesson('16:00')], at('16:00')), ['Скоро заняття']);
-  assert.deepEqual(await pushText([lesson('16:00')], at('15:00')), ['Скоро заняття']);
-
+test('push text of real lessons and taxes, nothing due', async () => {
   const state = setup();
-  state.payments.push({ date: '2026-12-31', amount: 15550 });
-  const morning = lessonStart('2027-01-26', '10:00');
-  assert.deepEqual(await pushText(upcomingReminders(state, morning), morning), ['Декларація: подати до 9 лютого']);
+  state.payments.push({ date: '2025-12-31', amount: 15550 });
+  const list = upcomingReminders(state, MORNING);
+  assert.deepEqual(await pushText(list, at('14:45')), ['Заняття о 15:00 | A', 'Заняття о 15:00 | B']);
+  assert.deepEqual(await pushText(list, at('15:00')), ['Скоро заняття']);
+  assert.deepEqual(await pushText(list, at('14:00')), ['Скоро заняття']);
+  assert.deepEqual(await pushText(list, lessonStart('2026-01-26', '10:00')), ['Декларація до 9 лютого']);
+  assert.deepEqual(await pushText(list, lessonStart('2026-02-14', '10:00')), ['Податки до 19 лютого']);
 });
 
-test('lessons at one time are one notification', async () => {
-  const text = (...list) => pushText(list, at('11:45'));
-  const lessons = (count) => Array(count).fill(lesson('12:00'));
-  assert.deepEqual(await text(...lessons(2)), ['2 заняття о 12:00, через 15 хвилин']);
-  assert.deepEqual(await text(...lessons(5)), ['5 занять о 12:00, через 15 хвилин']);
-  assert.deepEqual(await text(waltz('12:00'), lesson('12:00')), ['Заняття і вальс о 12:00, через 15 хвилин']);
-  assert.deepEqual(await text(...lessons(2), waltz('12:00')), ['2 заняття і вальс о 12:00, через 15 хвилин']);
-});
-
-test('minutes: counted at the push, rounded, at least 1, correct plural', async () => {
-  const left = async (ms) => (await pushText([lesson('16:00')], at('16:00') - ms))[0].split('через ')[1];
-  for (const [ms, text] of [
-    [1000, '1 хвилину'], [89_000, '1 хвилину'], [90_000, '2 хвилини'], [5 * MINUTE, '5 хвилин'],
-    [11 * MINUTE, '11 хвилин'], [14 * MINUTE + 40_000, '15 хвилин'],
-  ]) assert.equal(await left(ms), text);
-  // Beyond the 16 minutes a push looks ahead, so asked directly.
-  assert.equal(worker(fakeCaches(), 0).context.minutesText(21 * MINUTE), '21 хвилину');
-});
-
-test('each start time is announced once', async () => {
+test('each lesson is announced once per start time', async () => {
   const phone = await phoneWith([lesson('16:00'), lesson('16:10'), lesson('16:20')]);
-  assert.deepEqual(await phone.push(at('15:45')), ['Заняття о 16:00, через 15 хвилин']);
-  assert.deepEqual(await phone.push(at('15:55')), ['Заняття о 16:10, через 15 хвилин']);
-  assert.deepEqual(await phone.remembered(), [at('16:00'), at('16:10')]);
-  assert.deepEqual(await phone.push(at('15:56')), ['Заняття о 16:00, через 4 хвилини'], 'all shown: the nearest again');
-  assert.deepEqual(await phone.push(at('16:05')), ['Заняття о 16:20, через 15 хвилин']);
-  assert.deepEqual(await phone.remembered(), [at('16:10'), at('16:20')], 'past times are dropped');
+  assert.deepEqual(await phone.push(at('15:45')), ['Заняття о 16:00 | Марія']);
+  assert.deepEqual(await phone.push(at('15:55')), ['Заняття о 16:10 | Марія']);
+  assert.deepEqual((await phone.remembered()).map((item) => item.at), [at('16:00'), at('16:10')]);
+  assert.deepEqual(await phone.push(at('15:56')), ['Заняття о 16:00 | Марія'], 'all shown: the nearest again');
+  assert.deepEqual(await phone.push(at('16:05')), ['Заняття о 16:20 | Марія']);
+  assert.deepEqual((await phone.remembered()).map((item) => item.at), [at('16:10'), at('16:20')], 'past times are dropped');
+});
+
+test('a lesson moved to an announced time is announced, a changed text is not a new lesson', async () => {
+  const phone = await phoneWith([lesson('16:00')]);
+  await phone.push(at('15:45'));
+  await phone.save([{ ...lesson('16:00'), body: 'Марійка' }, lesson('16:00', 'Іван')]);
+  assert.deepEqual(await phone.push(at('15:50')), ['Заняття о 16:00 | Іван']);
 });
 
 test('a missed push: both times are announced, pushes arriving together do not repeat them', async () => {
-  const both = ['Заняття о 16:00, через 5 хвилин', 'Заняття о 16:10, через 15 хвилин'];
+  const both = ['Заняття о 16:00 | Марія', 'Заняття о 16:10 | Марія'];
   const { caches } = await phoneWith([lesson('16:00'), lesson('16:10')]);
   const { fire, shown } = worker(caches, at('15:55'));
   await Promise.all([fire('push'), fire('push')]);
@@ -207,19 +210,28 @@ test('a missed push: both times are announced, pushes arriving together do not r
 });
 
 test('taxes and lessons stay separate and are not repeated', async () => {
-  assert.deepEqual(await pushText([lesson('10:15'), tax], at('10:00')), ['Заняття о 10:15, через 15 хвилин', tax.text]);
-  assert.deepEqual(await pushText([lesson('10:10'), tax], at('9:55')), ['Заняття о 10:10, через 15 хвилин']);
+  assert.deepEqual(await pushText([lesson('10:15'), tax], at('10:00')), ['Заняття о 10:15 | Марія', tax.title]);
   const phone = await phoneWith([tax, lesson('10:20')]);
-  assert.deepEqual(await phone.push(at('10:00')), [tax.text]);
-  assert.deepEqual(await phone.push(at('10:05')), ['Заняття о 10:20, через 15 хвилин']);
+  assert.deepEqual(await phone.push(at('10:00')), [tax.title]);
+  assert.deepEqual(await phone.push(at('10:05')), ['Заняття о 10:20 | Марія']);
 });
 
-test('a list saved by the previous version never shows its names or sums', async () => {
-  const old = [
+test('lists saved by earlier versions give texts without names or sums', async () => {
+  const v6 = [
+    { at: at('12:00'), time: '12:00', isWaltz: false },
+    { at: at('12:00'), time: '12:00', isWaltz: true },
+    { at: at('12:00'), text: 'Податки: сплатити до 19 лютого' },
+  ];
+  const phone = await phoneWith(v6, [at('11:50'), at('12:00')]); // v6 remembered plain times.
+  assert.deepEqual(await phone.push(at('11:45')), ['Заняття о 12:00', 'Податки: сплатити до 19 лютого']);
+  assert.ok((await phone.remembered()).every((item) => item.at === at('12:00')));
+  assert.deepEqual(await pushText([v6[1]], at('11:45')), ['Скоро заняття']);
+  const older = [
+    { at: at('10:15'), time: '10:15', title: 'Вальс' },
     { at: at('10:15'), time: '10:15', title: 'Олена' },
     { at: at('10:15'), title: 'Податки за 4 квартал 2026', body: 'Сплатити до 19 лютого. Сума: 933 ₴' },
   ];
-  assert.deepEqual(await pushText(old, at('10:00')), ['Заняття о 10:15, через 15 хвилин', 'Податки']);
+  assert.deepEqual(await pushText(older, at('10:00')), ['Заняття о 10:15', 'Податки']);
 });
 
 test('a push shows a notification even without a readable list', async () => {
@@ -297,6 +309,12 @@ test('enable, offline retry, lost subscription, disable', async (t) => {
   await listeners.visibilitychange();
   assert.equal(requests.length, 2, 'an unchanged list is not sent again');
 
+  state.students[0].name = 'Марія';
+  await listeners.visibilitychange();
+  const saved = await (await (await fakes.caches.open('lesson-reminders')).match('lessons.json')).json();
+  assert.deepEqual(saved.slice(0, 2).map(textOf), ['Заняття о 15:00 | B', 'Заняття о 15:00 | Марія']);
+  assert.equal(requests.length, 2, 'a new name is saved on the phone only');
+
   isOffline = true;
   for (const id of ['a', 'b']) L.markLesson(state, lessonOf(state, id), L.STATUS.CANCELLED);
   await listeners.visibilitychange();
@@ -310,6 +328,7 @@ test('enable, offline retry, lost subscription, disable', async (t) => {
   await listeners.visibilitychange();
   assert.equal(requests.at(-1)[2].times.length, 12);
   assert.ok(requests.at(-1)[2].times.every(Number.isInteger), 'the server gets only times');
+  assert.doesNotMatch(JSON.stringify(requests), /Марія|Заняття/);
 
   subscription = null;
   await listeners.visibilitychange();

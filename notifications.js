@@ -34,30 +34,39 @@ export function lessonStart(date, time) {
   return start.getTime();
 }
 
+// Members already marked absent are left out.
+function pupilNames(state, lesson) {
+  if (!lesson.isGroup) return lesson.title;
+  return state.students.filter(({ id }) => lesson.members.includes(id) && !L.isAbsent(lesson, id))
+    .map(({ name }) => name).sort((a, b) => a.localeCompare(b, LOCALE)).join(', ');
+}
+
 // A lesson with any status is held, cancelled or moved away; the new time of a moved one is a separate lesson.
-// Without names: the list is only for the notification text.
 export function upcomingLessons(state, now) {
   const today = L.toIso(new Date(now));
-  const until = L.addDays(today, DAYS_AHEAD);
-  const biology = L.occurrences(state, L.KIND.BIOLOGY, today, until).filter((lesson) => !lesson.status);
-  const waltz = L.waltzLessons(state, today, until).filter((lesson) => lesson.time)
-    .map((lesson) => ({ ...lesson, isWaltz: true }));
-  return [...biology, ...waltz]
-    .map(({ date, time, isWaltz = false }) => ({ at: lessonStart(date, time), time, isWaltz }))
-    .filter((lesson) => lesson.at > now)
-    .sort((a, b) => a.at - b.at);
+  return L.occurrences(state, L.KIND.BIOLOGY, today, L.addDays(today, DAYS_AHEAD)).filter((lesson) => !lesson.status)
+    .map((lesson) => {
+      const body = pupilNames(state, lesson);
+      return {
+        at: lessonStart(lesson.date, lesson.time), id: lesson.ownerId,
+        title: `${lesson.isGroup ? 'Групове заняття' : 'Заняття'} о ${lesson.time}`, ...(body && { body }),
+      };
+    })
+    .filter((lesson) => lesson.at > now);
 }
 
 const dayMonth = (iso) => L.fromIso(iso).toLocaleDateString(LOCALE, { day: 'numeric', month: 'long' });
 
-// sw.js shows the text as it is; `at` is later than the reminder because the server pushes in advance.
+// sw.js shows the title and body as they are and remembers shown entries by `at` and `id`.
+// `at` is later than the reminder because the server pushes in advance.
 export function upcomingTaxes(state, now) {
   const today = L.toIso(new Date(now));
   const until = L.addDays(today, DAYS_AHEAD);
   return taxReminders(state, today).filter(({ date }) => date <= until)
     .map(({ quarter, isDeclaration, date }) => ({
       at: lessonStart(date, TAX_REMINDER_TIME) + SERVER_LEAD_MS,
-      text: isDeclaration ? `Декларація: подати до ${dayMonth(quarter.declareBy)}` : `Податки: сплатити до ${dayMonth(quarter.payBy)}`,
+      id: `${quarter.id}-${isDeclaration ? 'declaration' : 'payment'}`,
+      title: isDeclaration ? `Декларація до ${dayMonth(quarter.declareBy)}` : `Податки до ${dayMonth(quarter.payBy)}`,
     }))
     .filter(({ at }) => at > now);
 }

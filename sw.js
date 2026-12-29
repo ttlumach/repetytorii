@@ -1,4 +1,4 @@
-const CACHE = 'repetytorii-v6';
+const CACHE = 'repetytorii-v7';
 const CACHE_PREFIX = 'repetytorii-';
 const FILES = ['./', 'index.html', 'style.css', 'theme.css', 'waltz.css', 'app.js', 'theme.js', 'waltz.js', 'logic.js', 'notifications.js', 'taxes.js', 'manifest.json', 'icon.png'];
 
@@ -36,39 +36,18 @@ self.addEventListener('fetch', (event) => {
 const LIST_CACHE = 'lesson-reminders';
 const LIST_FILE = 'lessons.json';
 const SHOWN_FILE = 'shown.json';
-const MINUTE_MS = 60 * 1000;
-const REMIND_WITHIN_MS = 16 * MINUTE_MS;
-const GENERAL = { text: 'Скоро заняття' };
-const OLD_TAX_TEXT = 'Податки'; // For lists saved before v6: their own tax text has a sum in it.
-const pluralRules = new Intl.PluralRules('uk-UA');
+const REMIND_WITHIN_MS = 16 * 60 * 1000;
+const GENERAL = { title: 'Скоро заняття' };
 
-function plural(count, one, few, many) {
-  return `${count} ${{ one, few }[pluralRules.select(count)] ?? many}`;
-}
+// Only lists saved before v7 have entries without an id. The oldest ones have names and sums in their title and body.
+const isOldWaltz = ({ id, isWaltz, title }) => !id && (isWaltz || title === 'Вальс');
+const oldTitle = ({ time, text }) => text ?? (time ? `Заняття о ${time}` : 'Податки');
 
-function minutesText(ms) {
-  return plural(Math.max(1, Math.round(ms / MINUTE_MS)), 'хвилину', 'хвилини', 'хвилин');
-}
-
-// All lessons of one start time.
-function startReminder(lessons, now) {
-  const [{ at, time }] = lessons;
-  const count = lessons.filter(({ isWaltz }) => !isWaltz).length;
-  const names = [
-    ...(count ? [count > 1 ? plural(count, 'заняття', 'заняття', 'занять') : 'заняття'] : []),
-    ...(count < lessons.length ? ['вальс'] : []),
-  ].join(' і ');
-  return { at, text: `${names[0].toUpperCase()}${names.slice(1)} о ${time}, через ${minutesText(at - now)}` };
-}
-
-// Only lessons have a time; tax entries bring their own text. Each start time is announced once.
+// The list is sorted by time. Each entry is announced once per start time; when all were, the nearest is repeated.
 function dueReminders(list, shown, now) {
-  const soon = list.filter(({ at }) => at > now && at <= now + REMIND_WITHIN_MS);
-  const lessons = soon.filter(({ time }) => time);
-  const taxes = soon.filter(({ time }) => !time).map(({ at, text = OLD_TAX_TEXT }) => ({ at, text }));
-  const starts = [...new Set(lessons.map(({ at }) => at))].map((start) => startReminder(lessons.filter(({ at }) => at === start), now));
-  const due = [...starts, ...taxes].sort((a, b) => a.at - b.at);
-  const fresh = due.filter(({ at }) => !shown.includes(at));
+  const due = list.filter((entry) => entry.at > now && entry.at <= now + REMIND_WITHIN_MS && !isOldWaltz(entry))
+    .map((entry) => (entry.id ? entry : { at: entry.at, title: oldTitle(entry) }));
+  const fresh = due.filter(({ at, id }) => !shown.some((item) => item.at === at && item.id === id));
   if (fresh.length) return fresh;
   return [due[0] ?? GENERAL];
 }
@@ -90,10 +69,10 @@ async function remind() {
   } catch (error) {
     console.error(error);
   }
-  await Promise.all(due.map(({ text }) => self.registration.showNotification(text, { icon: 'icon.png' })));
-  const starts = due.filter(({ at }) => at).map(({ at }) => at);
-  if (!starts.length) return;
-  const remembered = [...new Set([...shown.filter((at) => at > now), ...starts])];
+  await Promise.all(due.map(({ title, body }) => self.registration.showNotification(title, { body, icon: 'icon.png' })));
+  const announced = due.filter(({ at }) => at).map(({ at, id }) => ({ at, id }));
+  if (!announced.length) return;
+  const remembered = [...shown.filter(({ at }) => at > now), ...announced];
   await (await caches.open(LIST_CACHE)).put(SHOWN_FILE, new Response(JSON.stringify(remembered)));
 }
 
