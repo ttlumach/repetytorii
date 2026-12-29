@@ -9,7 +9,6 @@
   --on-accent: #ffffff;
   --individual: #2fa866;
   --group: #f08a24;
-  --waltz: #8a63d2;
   --finished: #7a45d6;
   --finished-bg: #efe6ff;
   --held: #0a9bff;
@@ -35,15 +34,18 @@
     --shadow: none;
   }
 }
-* { box-sizing: border-box; margin: 0; }
-html { -webkit-text-size-adjust: 100%; }
+* { box-sizing: border-box; margin: 0; scrollbar-width: none; }
+::-webkit-scrollbar { display: none; }
+/* The body scrolls instead of the page: iOS can ignore hidden scrollbars on the page itself. */
+html { height: 100%; overflow: hidden; -webkit-text-size-adjust: 100%; }
 body {
   font: 16px/1.4 -apple-system, system-ui, sans-serif;
   background: var(--bg);
   color: var(--text);
-  max-width: 640px;
-  margin: 0 auto;
-  padding: env(safe-area-inset-top) 16px calc(90px + env(safe-area-inset-bottom));
+  height: 100dvh;
+  overflow: hidden auto;
+  /* Full width with a 640px column, so the side margins scroll too. */
+  padding: env(safe-area-inset-top) max(16px, 50% - 304px) calc(90px + env(safe-area-inset-bottom));
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { border: 0; background: none; cursor: pointer; touch-action: manipulation; }
@@ -80,14 +82,13 @@ nav [aria-current] { color: var(--accent); font-weight: 600; }
 
 .individual { --kind: var(--individual); }
 .group { --kind: var(--group); }
-.waltz { --kind: var(--waltz); }
 .free { --kind: #9aa5a0; }
 
 .card {
   display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; text-align: left;
   background: var(--card); border-radius: 12px; padding: 10px 14px; margin-bottom: 8px;
 }
-.card[class*=" individual"], .card[class*=" group"], .card[class*=" waltz"] { border-left: 6px solid var(--kind); }
+.card[class*=" individual"], .card[class*=" group"] { border-left: 6px solid var(--kind); }
 .card .body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .card .time, .amount { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .card.held { background: var(--held-bg); }
@@ -137,10 +138,8 @@ textarea { min-height: 90px; }
 .statuses button { min-height: 56px; border-radius: 12px; background: var(--card); border: 2px solid var(--line); font-weight: 600; font-size: 14px; padding: 4px; }
 .statuses [aria-pressed="true"] { border-color: var(--held); }
 .member { background: var(--card); border-radius: 12px; padding: 6px 14px; margin-bottom: 8px; }
-.member-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 44px; text-align: left; }
 .plus { color: var(--accent); font-size: 24px; }
 .row > .pay-button { flex: none; min-height: 44px; padding: 0 12px; border-radius: 10px; background: var(--line); font-size: 14px; font-weight: 600; }
-.card.tax { border-left: 6px solid var(--danger); }
 .tax-quarter { padding: 14px; }
 dl { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; margin: 12px 0 6px; }
 dd { text-align: right; font-variant-numeric: tabular-nums; }
@@ -157,7 +156,6 @@ dd { text-align: right; font-variant-numeric: tabular-nums; }
 .dots { display: flex; gap: 3px; height: 6px; }
 .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--kind); }
 .dots i.cancelled, .dots i.moved { opacity: .35; }
-.dots .tax-dot { background: var(--danger); }
 .cell[aria-pressed="true"] .dots i { box-shadow: 0 0 0 1px var(--card); }
 .day-title { margin: 22px 0 10px; }
 .card, .tile, .member { box-shadow: var(--shadow); }

@@ -181,18 +181,254 @@ test('finishing a topic in a lesson ticks it, undoing unticks it', () => {
   assert.deepEqual(state.lessons, {});
 });
 
-test('waltz attendance and payment are independent', () => {
-  const state = setup();
-  const member = { id: 'm', name: 'M' };
-  state.waltzGroups.push({ id: 'w', name: 'W', slots: [{ day: 4, time: '18:00', from: MONDAY }], members: [member] });
-  const [lesson] = L.occurrences(state, L.KIND.WALTZ, MONDAY, L.addDays(MONDAY, 6));
-  L.setPresent(state, lesson, 'm', true);
-  L.setWaltzPayment(state, lesson, member, 150);
-  L.setWaltzPayment(state, lesson, member, 180);
-  assert.equal(money(state), 180);
-  L.setWaltzPayment(state, lesson, member, 0);
-  assert.equal(state.payments.length, 0);
-  assert.deepEqual(state.lessons[lesson.key].present, ['m']);
+const { PRESENT, FREE, EXCUSED, UNEXCUSED } = L.ATTENDANCE;
+const FRIDAY = '2026-01-09';
+const NEXT_FRIDAY = '2026-01-16';
+
+function waltzSetup(names = ['A', 'B', 'C', 'D']) {
+  const state = L.emptyState();
+  state.waltz.members = names.map((name) => ({ id: name.toLowerCase(), name, joined: MONDAY }));
+  L.saveWaltzSettings(state, { slots: [{ day: 4, time: '18:00' }], price: L.WALTZ_PRICE }, MONDAY);
+  return state;
+}
+
+test('waltz: only present and unexcused are charged', () => {
+  const state = waltzSetup();
+  [PRESENT, UNEXCUSED, FREE, EXCUSED].forEach((status, index) => L.markWaltz(state, FRIDAY, ['abcd'[index]], status));
+  assert.deepEqual([...'abcd'].map((id) => L.waltzBalance(state, id)), [-L.WALTZ_PRICE, -L.WALTZ_PRICE, 0, 0]);
+  L.markWaltz(state, FRIDAY, ['a'], EXCUSED);
+  assert.equal(L.waltzMark(state, FRIDAY, 'a'), EXCUSED);
+  assert.equal(L.waltzBalance(state, 'a'), 0);
+});
+
+test('waltz: a prepayment is used up lesson by lesson and turns into debt', () => {
+  const state = waltzSetup();
+  L.addWaltzPayment(state, 'a', 2 * L.WALTZ_PRICE, MONDAY);
+  const { id, ...payment } = state.payments[0];
+  assert.ok(id);
+  assert.deepEqual(payment, {
+    kind: L.KIND.WALTZ, personId: 'a', name: 'A', date: MONDAY, amount: 2 * L.WALTZ_PRICE, note: '', edited: true,
+  });
+  const balances = [FRIDAY, NEXT_FRIDAY, '2026-01-23'].map((date) => {
+    L.markWaltz(state, date, ['a', 'b'], PRESENT);
+    return L.waltzBalance(state, 'a');
+  });
+  assert.deepEqual(balances, [L.WALTZ_PRICE, 0, -L.WALTZ_PRICE]);
+  assert.equal(L.waltzBalance(state, 'b'), -3 * L.WALTZ_PRICE);
+  assert.equal(state.payments.length, 1);
+});
+
+test('waltz: a new price applies from its date and only to lessons without marks', () => {
+  const state = waltzSetup();
+  L.markWaltz(state, FRIDAY, ['a'], PRESENT);
+  L.saveWaltzSettings(state, { slots: L.activeSlots(state.waltz), price: 200 }, NEXT_FRIDAY);
+  L.markWaltz(state, FRIDAY, ['b'], PRESENT);
+  L.markWaltz(state, NEXT_FRIDAY, ['a'], PRESENT);
+  assert.equal(L.waltzBalance(state, 'b'), -L.WALTZ_PRICE);
+  assert.equal(L.waltzBalance(state, 'a'), -L.WALTZ_PRICE - 200);
+  L.setWaltzNote(state, FRIDAY, 'n');
+  L.clearWaltzMarks(state, FRIDAY);
+  L.markWaltz(state, FRIDAY, ['b'], PRESENT);
+  assert.equal(L.waltzBalance(state, 'b'), -L.WALTZ_PRICE);
+});
+
+test('waltz: price changes are kept by date', () => {
+  const state = waltzSetup();
+  const save = (price, from) => {
+    L.saveWaltzSettings(state, { slots: L.waltzSlots(state, from), price }, from);
+    return state.waltz.prices.slice(1).map((item) => [item.from, item.price]);
+  };
+  assert.deepEqual(save(L.WALTZ_PRICE, FRIDAY), []);
+  assert.deepEqual(save(150, '2026-02-01'), [['2026-02-01', 150]]);
+  assert.deepEqual(save(L.WALTZ_PRICE, FRIDAY), [['2026-02-01', 150]]);
+  assert.deepEqual(['2026-01-31', '2026-02-01'].map((date) => L.waltzPrice(state, date)), [L.WALTZ_PRICE, 150]);
+  assert.deepEqual(save(160, '2026-03-01'), [['2026-02-01', 150], ['2026-03-01', 160]]);
+  assert.deepEqual(save(140, '2026-02-01'), [['2026-02-01', 140]]);
+  assert.deepEqual(save(150, NEXT_FRIDAY), [[NEXT_FRIDAY, 150]]);
+  assert.deepEqual(save(L.WALTZ_PRICE, NEXT_FRIDAY), []);
+});
+
+test('waltz: an earlier start moves unchanged days back and replaces a later plan', () => {
+  const state = waltzSetup();
+  const friday = { day: 4, time: '18:00' }, saturday = { day: 5, time: '12:00' }, sunday = { day: 6, time: '12:00' };
+  const save = (slots, from) => { L.saveWaltzSettings(state, { slots }, from); return state.waltz.slots; };
+  assert.deepEqual(save([friday], '2025-12-01'), [{ ...friday, from: '2025-12-01' }]);
+  save([saturday], '2026-02-01');
+  const planned = structuredClone(state.waltz.slots);
+  assert.deepEqual(save([friday], MONDAY), planned);
+  assert.deepEqual(L.waltzPlans(state, MONDAY), [{ date: '2026-02-01', slots: [saturday], price: L.WALTZ_PRICE }]);
+  assert.deepEqual(save([friday, sunday], '2026-01-12'), [{ ...friday, from: '2025-12-01' }, { ...sunday, from: '2026-01-12' }]);
+  assert.deepEqual(save([sunday], '2026-02-01').map((slot) => slot.until), ['2026-02-01', undefined]);
+  L.saveWaltzSettings(state, { price: 150 }, '2026-03-01');
+  assert.deepEqual(L.waltzPlans(state, '2026-01-12').map(({ date }) => date), ['2026-02-01', '2026-03-01']);
+  L.cancelWaltzPlans(state, '2026-01-12');
+  assert.deepEqual(L.waltzPlans(state, '2026-01-12'), []);
+  assert.deepEqual(L.waltzSlots(state, '2026-06-01'), [friday, sunday]);
+  assert.equal(L.waltzPrice(state, '2026-06-01'), L.WALTZ_PRICE);
+});
+
+test('waltz: cancelling plans keeps a schedule that has not started yet', () => {
+  const state = waltzSetup();
+  L.cancelWaltzPlans(state, '2025-12-29');
+  assert.equal(L.waltzScheduleDate(state, '2025-12-29'), MONDAY);
+  assert.equal(state.waltz.slots.length, 1);
+});
+
+test('waltz: fractional prices leave no tiny debt', () => {
+  for (let kopecks = 10000; kopecks <= 20000; kopecks += 1) {
+    const state = waltzSetup(['A']);
+    state.waltz.prices[0].price = kopecks / 100;
+    for (const date of [FRIDAY, NEXT_FRIDAY, '2026-01-23']) L.markWaltz(state, date, ['a'], PRESENT);
+    L.addWaltzPayment(state, 'a', (3 * kopecks) / 100, FRIDAY);
+    assert.equal(L.waltzBalance(state, 'a'), 0);
+    assert.equal(L.lessonsCovered((3 * kopecks) / 100, kopecks / 100), 3);
+    assert.equal(L.lessonsCovered((3 * kopecks - 1) / 100, kopecks / 100), 2);
+  }
+});
+
+test('waltz: expected members and stats follow the joining date, marks and removal', () => {
+  const state = waltzSetup();
+  L.addWaltzMembers(state, [' E ', '', 'F'], NEXT_FRIDAY);
+  assert.deepEqual(L.waltzMembers(state).slice(4).map(({ name, joined }) => [name, joined]), [['E', NEXT_FRIDAY], ['F', NEXT_FRIDAY]]);
+  assert.deepEqual(L.waltzStats(state, FRIDAY), { total: 4, came: 0, absent: 0, left: 4 });
+  L.markWaltz(state, FRIDAY, ['a', L.waltzMembers(state)[4].id], PRESENT);
+  L.markWaltz(state, FRIDAY, ['b'], FREE);
+  L.markWaltz(state, FRIDAY, ['c'], UNEXCUSED);
+  assert.deepEqual(L.waltzStats(state, FRIDAY), { total: 5, came: 3, absent: 1, left: 1 });
+  L.removeWaltzMember(state, 'a');
+  assert.equal(L.waltzStats(state, FRIDAY).total, 5);
+  assert.deepEqual(L.waltzExpected(state, NEXT_FRIDAY).map(({ name }) => name), ['B', 'C', 'D', 'E', 'F']);
+});
+
+test('waltz: a new pair dissolves the old ones and takes the place of the first', () => {
+  const state = waltzSetup(['A', 'B', 'C', 'D', 'E', 'F', 'G']);
+  L.pairWaltz(state, 'a', 'b');
+  L.pairWaltz(state, 'c', 'd');
+  L.pairWaltz(state, 'e', 'f');
+  L.pairWaltz(state, 'c', 'a');
+  assert.deepEqual(state.waltz.pairs, [['c', 'a'], ['e', 'f']]);
+  assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => L.waltzPartner(state, id)), ['c', undefined, 'a', undefined]);
+  L.pairWaltz(state, 'g', 'c');
+  assert.deepEqual(state.waltz.pairs, [['e', 'f'], ['g', 'c']]);
+  L.pairWaltz(state, 'c', 'g');
+  assert.deepEqual(state.waltz.pairs, [['e', 'f'], ['c', 'g']]);
+  L.unpairWaltz(state, 'f');
+  assert.deepEqual(state.waltz.pairs, [['c', 'g']]);
+  assert.throws(() => L.pairWaltz(state, 'a', 'a'), /PAIR_NEEDS_TWO/);
+});
+
+test('waltz: removing a member unpairs, keeps history and deletes only the unused', () => {
+  const state = waltzSetup();
+  L.pairWaltz(state, 'a', 'b');
+  L.pairWaltz(state, 'c', 'd');
+  L.markWaltz(state, FRIDAY, ['a'], EXCUSED);
+  L.addWaltzPayment(state, 'c', 100, FRIDAY);
+  L.renameWaltzMember(state, 'c', 'Z');
+  for (const id of ['a', 'b', 'c']) L.removeWaltzMember(state, id);
+  assert.deepEqual(state.waltz.pairs, []);
+  assert.deepEqual(state.waltz.members.map(({ id, archived }) => [id, archived]), [['a', true], ['c', true], ['d', undefined]]);
+  assert.deepEqual(L.waltzMembers(state).map(({ id }) => id), ['d']);
+  assert.equal(L.waltzMember(state, 'c').name, 'Z');
+  assert.equal(L.waltzBalance(state, 'c'), 100);
+});
+
+test('waltz: a record without marks and note is removed', () => {
+  const state = waltzSetup();
+  L.markWaltz(state, FRIDAY, ['a'], undefined);
+  L.clearWaltzMarks(state, FRIDAY);
+  L.setWaltzNote(state, FRIDAY, ' ');
+  assert.deepEqual(state.waltz.lessons, {});
+  L.markWaltz(state, FRIDAY, ['a', 'b'], PRESENT);
+  L.markWaltz(state, FRIDAY, ['a'], '');
+  assert.deepEqual(state.waltz.lessons, { [FRIDAY]: { marks: { b: PRESENT }, price: L.WALTZ_PRICE } });
+  L.setWaltzNote(state, FRIDAY, 'n');
+  L.clearWaltzMarks(state, FRIDAY);
+  assert.deepEqual(state.waltz.lessons, { [FRIDAY]: { marks: {}, note: 'n' } });
+  L.setWaltzNote(state, FRIDAY, '');
+  assert.deepEqual(state.waltz.lessons, {});
+});
+
+test('waltz: lesson dates follow slot changes and include recorded dates once', () => {
+  const state = waltzSetup();
+  const dates = (to = '2026-01-25') => L.waltzLessons(state, MONDAY, to).map(({ date, time }) => `${date} ${time}`);
+  L.markWaltz(state, FRIDAY, ['a'], PRESENT);
+  L.setWaltzNote(state, '2026-01-07', 'n');
+  L.saveWaltzSettings(state, { slots: [{ day: 5, time: '11:00' }, { day: 5, time: '09:00' }], price: L.WALTZ_PRICE }, '2026-01-12');
+  assert.deepEqual(dates(), ['2026-01-07 ', '2026-01-09 18:00', '2026-01-17 09:00', '2026-01-24 09:00']);
+  assert.deepEqual(dates('2026-01-08'), ['2026-01-07 ']);
+  assert.deepEqual(L.waltzLessons(L.emptyState(), MONDAY, FRIDAY), []);
+});
+
+test('waltz: the previous note comes from the latest earlier lesson that has one', () => {
+  const state = waltzSetup();
+  L.setWaltzNote(state, FRIDAY, 'first');
+  L.markWaltz(state, NEXT_FRIDAY, ['a'], PRESENT);
+  L.setWaltzNote(state, '2026-01-23', 'third');
+  assert.equal(L.waltzNote(state, FRIDAY), 'first');
+  assert.equal(L.waltzNote(state, NEXT_FRIDAY), '');
+  assert.deepEqual(L.previousWaltzNote(state, '2026-01-23'), { date: FRIDAY, note: 'first' });
+  assert.equal(L.previousWaltzNote(state, FRIDAY), undefined);
+});
+
+function oldState(waltzGroups, lessonList = []) {
+  const { waltz, ...state } = setup();
+  const records = lessonList.map((record) => [L.lessonKey(record.ownerId, record.date, record.time), { kind: L.KIND.WALTZ, ...record }]);
+  return { ...state, waltzGroups, lessons: Object.fromEntries(records) };
+}
+
+test('waltz: old groups are merged into one, payments stay unchanged', () => {
+  const slot = { day: 4, time: '18:00', from: MONDAY };
+  const closed = { day: 1, time: '17:00', from: '2025-12-01', until: MONDAY };
+  const state = oldState([
+    { id: 'w', name: 'W', slots: [closed, slot], members: [{ id: 'a', name: 'A', archived: false }, { id: 'b', name: 'B', archived: true }] },
+    { id: 'x', name: 'X', archived: true, slots: [{ ...slot, day: 2, until: FRIDAY }], members: [{ id: 'c', name: 'C' }] },
+    { id: 'y', name: 'Y', slots: [{ ...slot }], members: [] },
+  ], [
+    { ownerId: 'w', date: FRIDAY, time: '18:00', present: ['a', 'b'], note: 'one' },
+    { ownerId: 'y', date: FRIDAY, time: '18:00', note: 'two' },
+    { ownerId: 'x', date: '2026-01-02', time: '10:00', present: ['c'] },
+    { ownerId: 'w', date: NEXT_FRIDAY, time: '18:00', status: CANCELLED },
+  ]);
+  L.markLesson(state, lessons(state, 'vera')[0], HELD);
+  state.payments.push({
+    id: 'q', kind: L.KIND.WALTZ, personId: 'a', name: 'A', date: FRIDAY, amount: 150, note: '', lessonKey: L.lessonKey('w', FRIDAY, '18:00'), edited: false,
+  });
+  const payments = structuredClone(state.payments);
+  const migrated = L.validateState(state);
+  assert.deepEqual(migrated.waltz, {
+    prices: [{ from: '', price: L.WALTZ_PRICE }],
+    slots: [closed, slot],
+    members: [
+      { id: 'a', name: 'A', joined: '2025-12-01' },
+      { id: 'b', name: 'B', joined: '2025-12-01', archived: true },
+      { id: 'c', name: 'C', joined: '2026-01-02', archived: true },
+    ],
+    pairs: [],
+    lessons: {
+      [FRIDAY]: { price: L.WALTZ_PRICE, marks: { a: PRESENT, b: PRESENT }, note: 'one\ntwo' },
+      '2026-01-02': { price: L.WALTZ_PRICE, marks: { c: PRESENT } },
+    },
+  });
+  assert.equal('waltzGroups' in migrated, false);
+  assert.deepEqual(Object.values(migrated.lessons).map((record) => record.kind), [L.KIND.BIOLOGY]);
+  assert.deepEqual(migrated.payments, payments);
+  assert.equal(L.waltzBalance(migrated, 'a'), 150 - L.WALTZ_PRICE);
+  const again = structuredClone(migrated);
+  assert.deepEqual(L.validateState(migrated), again);
+});
+
+test('waltz: old data without groups or without any dates still opens', () => {
+  assert.deepEqual(L.validateState(oldState([])).waltz, L.emptyState().waltz);
+  const state = L.validateState(oldState([{ id: 'w', name: 'W', slots: [], members: [{ id: 'a', name: 'A' }] }]));
+  assert.deepEqual(L.waltzExpected(state, MONDAY).map(({ id }) => id), ['a']);
+});
+
+test('waltz payments count as taxable income on the payment date', () => {
+  const state = waltzSetup();
+  L.addWaltzPayment(state, 'a', 1000, '2026-04-01');
+  pay(state, 'vera', 500, '2026-04-02');
+  assert.equal(taxQuarters(state, '2026-04-03')[0].income, 1500);
+  assert.equal(L.balance(state, 'a'), 0);
 });
 
 test('group 3 taxes: rates, 2027 deadlines and paid mark', () => {
@@ -211,6 +447,21 @@ test('group 3 taxes: rates, 2027 deadlines and paid mark', () => {
 test('damaged import is rejected', () => {
   assert.throws(() => L.validateState({ version: L.SCHEMA_VERSION }));
   L.validateState(setup());
+  const broken = (change) => {
+    const state = waltzSetup();
+    change(state);
+    assert.throws(() => L.validateState(state), /damaged/);
+  };
+  broken((state) => { delete state.waltz; });
+  broken((state) => { state.waltz = null; });
+  broken((state) => { state.waltz = []; });
+  broken((state) => { state.waltz.prices[0].price = '135'; });
+  broken((state) => { state.waltz.prices = []; });
+  broken((state) => { state.waltz.prices[0].from = MONDAY; });
+  broken((state) => { delete state.waltz.pairs; });
+  broken((state) => { state.waltz.lessons = []; });
+  broken((state) => { state.waltz.lessons[FRIDAY] = { note: 'n' }; });
+  assert.throws(() => L.validateState(oldState([{ id: 'w', name: 'W', slots: [] }])), /damaged/);
 });
 
 test('timetable is separate from the calendar and old copies still open', () => {

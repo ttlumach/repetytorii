@@ -1,6 +1,8 @@
 import * as L from './logic.js';
-import { MILITARY_LEVY_PERCENT, SINGLE_TAX_PERCENT, setTaxPaid, taxQuarters } from './taxes.js';
-import { initTheme, transition } from './theme.js';
+import { MILITARY_LEVY_PERCENT, SINGLE_TAX_PERCENT, setTaxPaid, taxCards, taxQuarters } from './taxes.js';
+import { createReminders } from './notifications.js';
+import { initTheme } from './theme.js';
+import { createWaltz } from './waltz.js';
 
 const { KIND, TYPE, STATUS, ATTENDANCE } = L;
 const APP_NAME = 'Repetytorii';
@@ -14,7 +16,6 @@ const DEFAULT_FORMAT = 'Онлайн';
 const LOCALE = 'uk-UA';
 const TAB = { LESSONS: 'lessons', TOPICS: 'topics', WALTZ: 'waltz', PAYMENTS: 'payments' };
 const VIEW = { CALENDAR: 'calendar', TIMETABLE: 'timetable', PEOPLE: 'people', LIST: 'list', TAXES: 'taxes' };
-const TAX_REMINDER_DAYS = 14;
 const MAX_DOTS = 4;
 const MONTH_LENGTH = 'YYYY-MM'.length;
 const NEW_GROUP = 'new';
@@ -66,6 +67,7 @@ function commit(change, draw = render) {
     return false;
   }
   draw();
+  reminders.changed();
   return true;
 }
 
@@ -108,7 +110,7 @@ function progressText(item) {
 
 const ui = {
   tab: TAB.LESSONS,
-  view: { [TAB.LESSONS]: VIEW.CALENDAR, [TAB.WALTZ]: VIEW.CALENDAR, [TAB.PAYMENTS]: VIEW.LIST },
+  view: { [TAB.LESSONS]: VIEW.CALENDAR, [TAB.PAYMENTS]: VIEW.LIST },
   day: today(),
   filter: FILTER_ALL,
   person: '', // personValue of the child whose payments are shown, '' = everyone
@@ -127,26 +129,17 @@ const MARKS = {
   [STATUS.CANCELLED]: '<span class="mark cancelled" aria-label="Не відбулося">✕</span>',
 };
 
-const lessonClass = (lesson) => {
-  if (lesson.kind === KIND.WALTZ) return KIND.WALTZ;
-  return lesson.isGroup ? TYPE.GROUP : TYPE.INDIVIDUAL;
-};
+const lessonClass = (lesson) => (lesson.isGroup ? TYPE.GROUP : TYPE.INDIVIDUAL);
 
 function lessonCard(lesson, covered) {
   const notes = [];
-  if (lesson.kind === KIND.WALTZ) {
-    const paid = state.payments.filter((payment) => payment.lessonKey === lesson.key);
-    notes.push(`Були: ${lesson.present?.length ?? 0} з ${waltzMembers(lesson).length}`);
-    if (paid.length) notes.push(money(paid.reduce((sum, payment) => sum + payment.amount, 0)));
-  } else if (lesson.isGroup) {
+  if (lesson.isGroup) {
     notes.push(esc(lesson.members.map((id) => find(state.students, id)?.name).join(', ')) || 'Ще немає учасників');
   }
   const names = (ids) => esc(ids.map((id) => find(state.students, id).name).join(', '));
-  if (lesson.kind === KIND.BIOLOGY) {
-    const absent = lesson.members.filter((id) => L.isAbsent(lesson, id));
-    if (absent.length) notes.push(`Не було: ${names(absent)}`);
-    if (lesson.members.some((id) => L.attendanceOf(lesson, id) === ATTENDANCE.FREE)) notes.push('безкоштовно');
-  }
+  const absent = lesson.members.filter((id) => L.isAbsent(lesson, id));
+  if (absent.length) notes.push(`Не було: ${names(absent)}`);
+  if (lesson.members.some((id) => L.attendanceOf(lesson, id) === ATTENDANCE.FREE)) notes.push('безкоштовно');
   const prepaid = [...(covered.get(lesson.key) ?? [])];
   if (prepaid.length) notes.push(`<span class="credit">Оплачено наперед${lesson.isGroup ? `: ${names(prepaid)}` : ''}</span>`);
   if (lesson.movedTo) notes.push(`Перенесено на ${formatDate(lesson.movedTo.date)}, ${lesson.movedTo.time}`);
@@ -163,56 +156,46 @@ function lessonCard(lesson, covered) {
 
 const quarterTitle = (quarter) => `${quarter.number} квартал ${quarter.year}`;
 
-function taxCard(quarter, isDeclaration) {
-  const isLate = !quarter.paidOn && quarter.payBy < today();
-  const text = isDeclaration
-    ? `подати декларацію до ${formatDate(quarter.declareBy)}`
-    : `${isLate ? '<span class="debt">прострочено:</span> ' : ''}сплатити до ${formatDate(quarter.payBy)}`;
-  return card({
-    action: 'open-taxes', id: quarter.id, classes: 'tax', title: `Податки за ${quarterTitle(quarter)}`,
-    sub: quarter.paidOn ? 'сплачено' : text, right: `<span class="amount">${money(quarter.total)}</span>`,
-  });
+const pluralRules = new Intl.PluralRules(LOCALE);
+const DAYS_LEFT = { one: ['залишився', 'день'], few: ['залишилося', 'дні'], many: ['залишилося', 'днів'] };
+function daysLeftText(count) {
+  if (!count) return 'сьогодні останній день';
+  const [verb, noun] = DAYS_LEFT[pluralRules.select(count)];
+  return `${verb} ${count} ${noun}`;
 }
 
-// Tax deadlines belong in the main calendar; near or missed ones are also pinned on top.
-function taxCalendar(kind) {
-  const quarters = kind === KIND.BIOLOGY ? taxQuarters(state, today()).filter((quarter) => quarter.income > 0) : [];
-  const soon = L.addDays(today(), TAX_REMINDER_DAYS);
-  return {
-    pinned: quarters.filter((quarter) => !quarter.paidOn && quarter.payBy <= soon).map((quarter) => taxCard(quarter)).join(''),
-    onDate: (date) => quarters.map((quarter) => {
-      if (quarter.declareBy === date) return taxCard(quarter, true);
-      return quarter.payBy === date ? taxCard(quarter) : '';
-    }).join(''),
-  };
+// Only for a missed payment or a date that is near; otherwise the plain dates are enough.
+function taxWarning(quarter, { overdue, next }) {
+  let text = '';
+  if (overdue.some((item) => item.id === quarter.id)) text = 'Сплату прострочено';
+  else if (next.isUrgent && next.quarter.id === quarter.id) text = `${next.isDeclarationOver ? 'Сплата' : 'Декларація'}: ${daysLeftText(next.daysLeft)}`;
+  return text && `<p class="debt"><b>${text}</b></p>`;
 }
 
-function dayCell(date, lessons, hasTax) {
+function dayCell(date, lessons) {
   const dots = lessons.slice(0, MAX_DOTS).map((lesson) => `<i class="${lessonClass(lesson)} ${lesson.status ?? ''}"></i>`);
-  if (hasTax) dots.unshift('<i class="tax-dot"></i>');
   const classes = [
     date.slice(0, MONTH_LENGTH) === ui.day.slice(0, MONTH_LENGTH) ? '' : 'outside', date === today() ? 'today' : '',
   ].join(' ');
-  const label = `${formatDate(date)}, занять: ${lessons.length}${hasTax ? ', податки' : ''}`;
+  const label = `${formatDate(date)}, занять: ${lessons.length}`;
   return `<button class="cell ${classes}" data-action="day" data-id="${date}" aria-pressed="${date === ui.day}" aria-label="${label}">
     <span>${Number(date.slice(-2))}</span><span class="dots">${dots.join('')}</span></button>`;
 }
 
-function calendar(kind) {
+function calendar() {
   const days = L.monthGrid(ui.day);
-  const lessons = L.occurrences(state, kind, days[0], days.at(-1));
+  const lessons = L.occurrences(state, KIND.BIOLOGY, days[0], days.at(-1));
   const onDay = (date) => lessons.filter((lesson) => lesson.date === date);
   const { covered } = L.ledgers(state, today());
-  const taxes = taxCalendar(kind);
-  const cards = taxes.onDate(ui.day) + onDay(ui.day).map((lesson) => lessonCard(lesson, covered)).join('');
-  return `${taxes.pinned}<section class="month">
+  const cards = onDay(ui.day).map((lesson) => lessonCard(lesson, covered)).join('');
+  return `<section class="month">
       <div class="toolbar">
         <button class="icon-button" data-action="month" data-id="-1" aria-label="Попередній місяць">‹</button>
         <button class="range" data-action="day" data-id="${today()}" aria-label="До сьогоднішнього дня">${monthTitle({ date: ui.day })}</button>
         <button class="icon-button" data-action="month" data-id="1" aria-label="Наступний місяць">›</button>
       </div>
       <div class="grid">${DAYS_SHORT.map((name) => `<span class="muted">${name}</span>`).join('')}
-        ${days.map((date) => dayCell(date, onDay(date), Boolean(taxes.onDate(date)))).join('')}</div>
+        ${days.map((date) => dayCell(date, onDay(date))).join('')}</div>
     </section>
     <h2 class="day-title">${DAYS[L.weekday(ui.day)]}, ${formatDate(ui.day)}</h2>
     ${cards || '<p class="empty">Цього дня занять немає</p>'}
@@ -254,7 +237,7 @@ function lessonsScreen() {
   const head = `${tabs}
     <div class="toolbar"><div class="legend muted"><span class="individual">Індивідуальне</span><span class="group">Групове</span></div>
     <button class="icon-button plus" data-action="new-student" aria-label="Додати учня">＋</button></div>`;
-  if (view === VIEW.CALENDAR) return head + calendar(KIND.BIOLOGY);
+  if (view === VIEW.CALENDAR) return head + calendar();
   const students = activeStudents().map(studentCard).join('');
   const groups = activeGroups().map((group) => card({
     action: 'edit-group', id: group.id, classes: TYPE.GROUP, title: group.name,
@@ -276,19 +259,6 @@ function topicsScreen() {
     ${tiles ? `<div class="tiles">${tiles}</div>` : '<p class="empty">Учні зʼявляться тут автоматично після запису на заняття.</p>'}`;
 }
 
-function waltzScreen() {
-  const view = ui.view[TAB.WALTZ];
-  const head = `${segments('view', [[VIEW.CALENDAR, 'Календар'], [VIEW.PEOPLE, 'Групи']], view)}
-    <div class="toolbar"><span class="muted">Групи та відвідування</span>
-    <button class="icon-button plus" data-action="new-waltz" aria-label="Додати групу">＋</button></div>`;
-  if (view === VIEW.CALENDAR) return head + calendar(KIND.WALTZ);
-  const groups = state.waltzGroups.filter((group) => !group.archived).sort(byName).map((group) => card({
-    action: 'edit-waltz', id: group.id, classes: KIND.WALTZ, title: group.name,
-    sub: `${slotsText(group)} · ${esc(group.members.filter((m) => !m.archived).map((m) => m.name).join(', ')) || 'немає учасників'}`,
-  })).join('');
-  return head + (groups || '<p class="empty">Натисніть ＋, щоб створити першу групу.</p>');
-}
-
 function paymentCard(payment, covers) {
   const extra = [formatDate(payment.date)];
   if (payment.kind === KIND.WALTZ) extra.push('вальс');
@@ -304,25 +274,28 @@ function paymentCard(payment, covers) {
 const moneyCard = (name, text, amount, tone) => `<div class="card"><span class="body">${esc(name)}<br><span class="muted">${text}</span></span>
   <span class="${tone} amount">${money(amount)}</span></div>`;
 
-function balanceSections(students) {
+function balanceSections(students, waltzPeople) {
+  const waltzCards = (people, tone) => people.map((item) => moneyCard(item.name, 'вальс', Math.abs(item.balance), tone)).join('');
   const debts = students.filter((item) => item.unpaid.length).map((item) =>
-    moneyCard(item.name, `за ${shortDates(item.unpaid.map((lesson) => lesson.date))}`, -item.balance, 'debt')).join('');
+    moneyCard(item.name, `за ${shortDates(item.unpaid.map((lesson) => lesson.date))}`, -item.balance, 'debt')).join('')
+    + waltzCards(waltzPeople.filter((item) => item.balance < 0), 'debt');
   const prepaid = students.filter((item) => item.balance > 0).map((item) => {
     const parts = [];
     if (item.upcoming.length) parts.push(`оплачені: ${shortDates(item.upcoming)}`);
     if (item.reserve) parts.push(`у резерві: ${money(item.reserve)}`);
     return moneyCard(item.name, parts.join(' · '), item.balance, 'credit');
-  }).join('');
+  }).join('') + waltzCards(waltzPeople.filter((item) => item.balance > 0), 'credit');
   return `${prepaid && `<h3>Оплачено наперед</h3>${prepaid}`}${debts && `<h3>Не оплачено</h3>${debts}`}`;
 }
 
 function taxesView() {
   const quarters = taxQuarters(state, today());
+  const cards = taxCards(state, today());
   const years = [...new Set(quarters.map((quarter) => quarter.year))];
   return `${years.map((year) => {
     const own = quarters.filter((quarter) => quarter.year === year);
     return `<h3 class="toolbar"><span>${year} рік</span><span>${money(own.reduce((sum, quarter) => sum + quarter.total, 0))}</span></h3>
-      ${own.map((quarter) => `<div class="member tax-quarter"><h2>${quarterTitle(quarter)}</h2><dl>
+      ${own.map((quarter) => `<div class="member tax-quarter"><h2>${quarterTitle(quarter)}</h2>${taxWarning(quarter, cards)}<dl>
         <dt>Дохід</dt><dd>${money(quarter.income)}</dd>
         <dt>Єдиний податок, ${SINGLE_TAX_PERCENT}%</dt><dd>${money(quarter.singleTax)}</dd>
         <dt>Військовий збір, ${MILITARY_LEVY_PERCENT}%</dt><dd>${money(quarter.militaryLevy)}</dd>
@@ -345,19 +318,23 @@ function paymentsScreen() {
 // Everyone who is active or has ever paid, within the chosen subject.
 function personFilter() {
   const hasPaid = (person) => state.payments.some((payment) => payment.personId === person.id);
-  const group = (label, kind, people) => {
-    const items = people.filter((person) => !person.archived || hasPaid(person)).sort(byName)
-      .map((person) => [personValue(kind, person.id), person.name]);
-    const isHidden = !items.length || (ui.filter !== FILTER_ALL && ui.filter !== kind);
-    return isHidden ? '' : `<optgroup label="${label}">${options(items, ui.person)}</optgroup>`;
-  };
+  const groups = [['Біологія', KIND.BIOLOGY, state.students], ['Вальс', KIND.WALTZ, state.waltz.members]]
+    .filter(([, kind]) => ui.filter === FILTER_ALL || ui.filter === kind)
+    .map(([label, kind, people]) => [label, people.filter((person) => !person.archived || hasPaid(person)).sort(byName)
+      .map((person) => [personValue(kind, person.id), person.name])])
+    .filter(([, items]) => items.length);
+  // A removed person must not stay as an invisible filter.
+  if (!groups.some(([, items]) => items.some(([value]) => value === ui.person))) ui.person = '';
   return `<select data-change="person-filter" aria-label="Показати оплати учня">${options([['', 'Усі учні']], ui.person)}
-    ${group('Біологія', KIND.BIOLOGY, state.students)}
-    ${group('Вальс', KIND.WALTZ, state.waltzGroups.flatMap((item) => item.members))}</select>`;
+    ${groups.map(([label, items]) => `<optgroup label="${label}">${options(items, ui.person)}</optgroup>`).join('')}</select>`;
 }
 
 function paymentsView() {
+  const people = personFilter(); // First, because it can clear ui.person.
   const { covers, students } = L.ledgers(state, today());
+  const waltzBalances = state.waltz.members.map(({ id, name }) => ({ id, name, balance: L.waltzBalance(state, id) }));
+  const shown = (people, kind) => people.filter((item) => (ui.filter === FILTER_ALL || ui.filter === kind)
+    && (!ui.person || personValue(kind, item.id) === ui.person));
   const rows = state.payments
     .filter((payment) => ui.filter === FILTER_ALL || payment.kind === ui.filter)
     .filter((payment) => !ui.person || personValue(payment.kind, payment.personId) === ui.person)
@@ -365,11 +342,12 @@ function paymentsView() {
   rows.sort((a, b) => b.date.localeCompare(a.date));
   const list = [...groupByMonth(rows)].map(([title, items]) => `<h3 class="toolbar"><span>${title}</span>
     <span>${money(items.reduce((sum, item) => sum + item.amount, 0))}</span></h3>${items.map((item) => item.html).join('')}`).join('');
+  const hint = ui.filter === KIND.WALTZ ? '' : 'Проведені заняття вносяться самі';
   return `${segments('filter', [[FILTER_ALL, 'Усі'], [KIND.BIOLOGY, 'Біологія'], [KIND.WALTZ, 'Вальс']], ui.filter)}
-    ${personFilter()}
-    <div class="toolbar"><span class="muted">${ui.person ? `Усього оплачено: <b>${money(rows.reduce((sum, row) => sum + row.amount, 0))}</b>` : 'Проведені заняття вносяться самі'}</span>
+    ${people}
+    <div class="toolbar"><span class="muted">${ui.person ? `Усього оплачено: <b>${money(rows.reduce((sum, row) => sum + row.amount, 0))}</b>` : hint}</span>
     <button class="icon-button plus" data-action="new-payment" aria-label="Додати оплату">＋</button></div>
-    ${ui.filter === KIND.WALTZ ? '' : balanceSections(students.filter((item) => !ui.person || personValue(KIND.BIOLOGY, item.id) === ui.person))}${list || '<p class="empty">Оплат ще немає.</p>'}`;
+    ${balanceSections(shown(students, KIND.BIOLOGY), shown(waltzBalances, KIND.WALTZ))}${list || '<p class="empty">Оплат ще немає.</p>'}`;
 }
 
 const monthTitle = (row) => formatDate(row.date, { month: 'long', year: 'numeric' });
@@ -380,27 +358,8 @@ function groupByMonth(rows) {
 }
 
 const SCREENS = {
-  [TAB.LESSONS]: lessonsScreen, [TAB.TOPICS]: topicsScreen, [TAB.WALTZ]: waltzScreen, [TAB.PAYMENTS]: paymentsScreen,
+  [TAB.LESSONS]: lessonsScreen, [TAB.TOPICS]: topicsScreen, [TAB.WALTZ]: () => waltz.screen(), [TAB.PAYMENTS]: paymentsScreen,
 };
-
-let finishSwap = () => {};
-// Swaps the screen exactly once, even when the next tap comes before the effect ends.
-function navigate(kind, current, to, change) {
-  finishSwap();
-  const from = current();
-  if (from === to) return;
-  let isDone = false;
-  const swap = () => { if (!isDone) { isDone = true; change(); } };
-  finishSwap = swap;
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { swap(); return; }
-  const buttons = [...document.querySelectorAll(`[data-action="${kind}"]`)];
-  const position = (id) => buttons.findIndex((button) => button.dataset.id === id);
-  const rect = buttons[position(to)].getBoundingClientRect();
-  transition({
-    kind, from, swap, direction: Math.sign(position(to) - position(from)),
-    origin: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
-  });
-}
 
 // The reminder stays until a copy is saved; ✕ hides it for the rest of the day.
 let reminderHiddenOn = '';
@@ -419,6 +378,7 @@ function renderScreen() {
   $('#screen').innerHTML = SCREENS[ui.tab]();
   $('#tabs').innerHTML = Object.entries(TABS).map(([id, tab]) =>
     `<button data-action="tab" data-id="${id}" ${id === ui.tab ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${tab.icon}</svg>${tab.label}</button>`).join('');
+  waltz.renderUndo(ui.tab === TAB.WALTZ);
 }
 
 function render() {
@@ -558,58 +518,9 @@ function groupSheet({ draft }) {
   };
 }
 
-function waltzSheet({ draft }) {
-  return {
-    title: draft.id ? 'Група вальсу' : 'Нова група вальсу',
-    body: `<form data-submit="save-waltz">${field('Назва', 'name', 'text', draft.name, 'required')}
-      ${slotsEditor('slots', draft.slots)}${fromField(draft)}
-      <h3>Учасники</h3>${draft.members.map((member, index) => `<div class="row"><span>${esc(member.name)}</span>
-        <button type="button" class="icon-button" data-action="remove-waltz-member" data-id="${index}" aria-label="Прибрати: ${esc(member.name)}">✕</button></div>`).join('')}
-      <label>Додати учасників (кожне імʼя з нового рядка)<textarea name="newMembers">${esc(draft.newMembers)}</textarea></label>
-      <button class="primary">Зберегти</button></form>
-      ${draft.id ? '<button class="danger" data-action="delete-waltz">Прибрати групу</button>' : ''}`,
-  };
-}
-
-function saveWaltz() {
-  const draft = readDraft();
-  const saved = commit(() => {
-    let group = find(state.waltzGroups, draft.id);
-    if (!group) {
-      group = { id: L.makeId(), slots: [], members: [] };
-      state.waltzGroups.push(group);
-    }
-    group.name = draft.name;
-    for (const member of group.members) member.archived = !draft.members.some((item) => item.id === member.id);
-    group.members.push(...lines(draft.newMembers).map((name) => ({ id: L.makeId(), name })));
-    L.applySlots(group, draft.slots, draft.from);
-  });
-  if (saved) closeSheet();
-}
-
 function currentLesson() {
-  const { key, date, kind } = ui.sheet;
-  return L.occurrences(state, kind, date, date).find((lesson) => lesson.key === key);
-}
-
-// Current members plus anyone already marked for this lesson.
-function waltzMembers(lesson) {
-  const group = find(state.waltzGroups, lesson.ownerId);
-  return group.members.filter((member) => (!group.archived && !member.archived)
-    || lesson.present?.includes(member.id) || L.waltzPayment(state, lesson.key, member.id));
-}
-
-function waltzLessonBody(lesson, expandedId) {
-  return waltzMembers(lesson).map((member) => {
-    const isPresent = lesson.present?.includes(member.id);
-    const payment = L.waltzPayment(state, lesson.key, member.id);
-    const isOpen = member.id === expandedId;
-    const summary = [isPresent ? '✓ був/була' : '', payment ? money(payment.amount) : ''].filter(Boolean).join(' · ');
-    return `<div class="member"><button class="member-head" data-action="expand" data-id="${member.id}" aria-expanded="${isOpen}">
-      <span>${esc(member.name)}<br><span class="muted">${summary || 'не позначено'}</span></span><span class="plus">${isOpen ? '−' : '＋'}</span></button>
-      ${isOpen ? `<label class="check"><input type="checkbox" data-change="present" data-id="${member.id}" ${isPresent ? 'checked' : ''}>Був/була на занятті</label>
-        <label>Оплата, ₴<input type="number" min="0" step="any" inputmode="decimal" data-change="waltz-amount" data-id="${member.id}" value="${payment?.amount ?? ''}"></label>` : ''}</div>`;
-  }).join('') || '<p class="muted">У групі ще немає учасників.</p>';
+  const { key, date } = ui.sheet;
+  return L.occurrences(state, KIND.BIOLOGY, date, date).find((lesson) => lesson.key === key);
 }
 
 function topicChoices(lesson) {
@@ -620,7 +531,7 @@ function topicChoices(lesson) {
 
 function progressEditor(lesson) {
   const previous = L.previousProgress(state, lesson);
-  const topicPart = lesson.kind === KIND.WALTZ ? '' : `<label>Тема<select data-change="lesson-topic">${options([['', 'Не вибрано']], lesson.topicId ?? '')}
+  const topicPart = `<label>Тема<select data-change="lesson-topic">${options([['', 'Не вибрано']], lesson.topicId ?? '')}
       ${topicChoices(lesson).filter(([, topics]) => topics.length).map(([name, topics]) =>
         `<optgroup label="${esc(name)}">${options(topics.map((topic) => [topic.id, topicLabel(topic)]), lesson.topicId)}</optgroup>`).join('')}</select></label>
     ${lesson.topicId ? `<label class="check"><input type="checkbox" class="topic-check" data-change="topic-done" ${lesson.topicDone ? 'checked' : ''}>Тему завершено</label>`
@@ -649,8 +560,6 @@ function memberRow(lesson, id) {
 function lessonSheet(context) {
   const lesson = currentLesson();
   const when = `<p class="muted">${DAYS[L.weekday(lesson.date)]}, ${formatDate(lesson.date)}, ${lesson.time}</p>`;
-  if (lesson.kind === KIND.WALTZ) return { title: lesson.title, body: when + waltzLessonBody(lesson, context.expandedId) + progressEditor(lesson) };
-
   const members = lesson.members.map((id) => memberRow(lesson, id)).join('');
   const button = (status, label, action = 'mark') =>
     `<button data-action="${action}" data-id="${status}" aria-pressed="${lesson.status === status}">${label}</button>`;
@@ -693,9 +602,9 @@ function topicsSheet({ studentId }) {
   };
 }
 
-function extraSheet({ kind, day }) {
-  const groups = (kind === KIND.WALTZ ? state.waltzGroups.filter((group) => !group.archived) : activeGroups()).map((group) => [group.id, group.name]);
-  const students = kind === KIND.WALTZ ? [] : activeStudents().map((student) => [student.id, student.name]);
+function extraSheet({ day }) {
+  const groups = activeGroups().map((group) => [group.id, group.name]);
+  const students = activeStudents().map((student) => [student.id, student.name]);
   if (!groups.length && !students.length) return { title: 'Нове заняття', body: '<p class="empty">Спочатку додайте учня або групу.</p>' };
   return {
     title: 'Нове заняття',
@@ -717,10 +626,9 @@ const newTopicsSheet = () => ({
 const PERSON_SEPARATOR = ':';
 const personValue = (kind, id) => `${kind}${PERSON_SEPARATOR}${id}`;
 function paymentPeople(draft) {
-  const waltz = state.waltzGroups.flatMap((group) => group.members.map((member) => ({ ...member, archived: member.archived || group.archived })));
   const list = (people, kind) => people.filter((person) => !person.archived || personValue(kind, person.id) === draft.person)
     .sort(byName).map((person) => [personValue(kind, person.id), person.name]);
-  return { biology: list(state.students, KIND.BIOLOGY), waltz: list(waltz, KIND.WALTZ) };
+  return { biology: list(state.students, KIND.BIOLOGY), waltz: list(state.waltz.members, KIND.WALTZ) };
 }
 
 function paymentSheet({ draft }) {
@@ -743,7 +651,7 @@ function savePayment() {
   const draft = readDraft();
   const saved = commit(() => {
     const [kind, personId] = draft.person.split(PERSON_SEPARATOR);
-    const people = kind === KIND.BIOLOGY ? state.students : state.waltzGroups.flatMap((group) => group.members);
+    const people = kind === KIND.BIOLOGY ? state.students : state.waltz.members;
     let payment = find(state.payments, draft.id) ?? L.autoPaymentOn(state, personId, draft.date);
     if (!payment) {
       payment = { id: L.makeId() };
@@ -759,9 +667,11 @@ function savePayment() {
   if (saved) closeSheet();
 }
 
-const backupSheet = () => ({
-  title: 'Резервна копія',
-  body: `<p>Дані зберігаються лише на цьому телефоні. Якщо видалити застосунок, вони зникнуть. Час від часу зберігайте копію у «Файли», щоразу в ту саму папку, і натискайте «Замінити».</p>
+const settingsSheet = () => ({
+  title: 'Налаштування',
+  body: `${reminders.section()}
+    <h3>Резервна копія</h3>
+    <p>Дані зберігаються лише на цьому телефоні. Якщо видалити застосунок, вони зникнуть. Час від часу зберігайте копію у «Файли», щоразу в ту саму папку, і натискайте «Замінити».</p>
     <button class="primary" data-action="export">Зберегти копію</button>
     <label>Відновити з копії<input type="file" accept="application/json,.json" data-change="import"></label>`,
 });
@@ -797,6 +707,7 @@ async function importBackup(input) {
   }
   if (!confirm('Замінити всі поточні дані даними з копії?')) return;
   if (!commit(() => { state = data; })) return;
+  waltz.resetUndo();
   markBackedUp();
   closeSheet();
 }
@@ -816,8 +727,15 @@ function removeOwner(collection, question) {
 }
 
 const ACTIONS = {
-  tab: (id) => navigate('tab', () => ui.tab, id, () => { ui.tab = id; ui.day = today(); render(); scrollTo(0, 0); }),
-  view: (id) => navigate('view', () => ui.view[ui.tab], id, () => { ui.view[ui.tab] = id; render(); }),
+  tab: (id) => {
+    if (id !== TAB.WALTZ) waltz.resetUndo();
+    else if (ui.tab === TAB.WALTZ) waltz.showDefaultLesson();
+    ui.tab = id;
+    ui.day = today();
+    render();
+    document.body.scrollTo(0, 0);
+  },
+  view: (id) => { ui.view[ui.tab] = id; render(); },
   filter: (id) => { ui.filter = id; ui.person = ''; render(); },
   day: (date) => { ui.day = date; render(); },
   month: (offset) => {
@@ -826,7 +744,7 @@ const ACTIONS = {
     render();
   },
   close: closeSheet,
-  backup: () => openSheet(backupSheet),
+  backup: () => openSheet(settingsSheet),
   export: exportBackup,
   'hide-reminder': () => { reminderHiddenOn = today(); renderReminder(); },
 
@@ -864,30 +782,14 @@ const ACTIONS = {
     commit(() => { state.timetable = state.timetable.filter((row) => row.id !== id); });
   },
 
-  'new-waltz': () => openSheet(waltzSheet, { draft: {
-    name: `Група ${state.waltzGroups.length + 1}`, slots: defaultSlots(), members: [], newMembers: '', from: today(),
-  } }),
-  'edit-waltz': (id) => {
-    const group = find(state.waltzGroups, id);
-    openSheet(waltzSheet, { draft: {
-      id, name: group.name, slots: copySlots(group), members: group.members.filter((m) => !m.archived), newMembers: '', from: today(),
-    } });
-  },
-  'remove-waltz-member': (id) => { readDraft().members.splice(Number(id), 1); renderSheet(); },
-  'delete-waltz': () => removeOwner('waltzGroups', 'Прибрати групу з майбутнього розкладу? Минулі заняття й оплати залишаться.'),
-
-  'open-lesson': (key) => {
-    const kind = ui.tab === TAB.WALTZ ? KIND.WALTZ : KIND.BIOLOGY;
-    openSheet(lessonSheet, { key, kind, date: key.split(L.KEY_SEPARATOR)[1] });
-  },
+  'open-lesson': (key) => openSheet(lessonSheet, { key, date: key.split(L.KEY_SEPARATOR)[1] }),
   mark: (status) => { ui.sheet.isMoving = false; commit(() => L.markLesson(state, currentLesson(), status)); },
   clear: () => commit(() => L.clearStatus(state, currentLesson())),
-  'new-extra': () => openSheet(extraSheet, { kind: ui.tab === TAB.WALTZ ? KIND.WALTZ : KIND.BIOLOGY, day: ui.day }),
+  'new-extra': () => openSheet(extraSheet, { day: ui.day }),
   'remove-extra': () => {
     if (confirm('Видалити це заняття?')) commit(() => L.removeExtraLesson(state, currentLesson()));
   },
   'start-move': () => { ui.sheet.isMoving = true; renderSheet(); },
-  expand: (id) => { ui.sheet.expandedId = ui.sheet.expandedId === id ? null : id; renderSheet(); },
 
   'open-topics': (id) => openSheet(topicsSheet, { studentId: id }),
   'new-topics': () => openSheet(newTopicsSheet),
@@ -898,7 +800,6 @@ const ACTIONS = {
     });
   },
 
-  'open-taxes': () => { ui.tab = TAB.PAYMENTS; ui.view[TAB.PAYMENTS] = VIEW.TAXES; render(); scrollTo(0, 0); },
   'pay-lesson': (id) => {
     const lesson = currentLesson();
     const own = L.findLessonPayment(state, lesson.key, id);
@@ -921,7 +822,6 @@ const ACTIONS = {
 
 const SUBMITS = {
   'save-student': saveStudent,
-  'save-waltz': saveWaltz,
   'save-row': () => {
     const draft = readDraft();
     if (commit(() => L.saveTimetableRow(state, draft))) closeSheet();
@@ -949,7 +849,7 @@ const SUBMITS = {
     find([...state.students, ...state.groups], data.get('ownerId')).topics.push(topic);
   }),
   'save-extra': (data) => {
-    if (commit(() => L.addExtraLesson(state, ui.sheet.kind, data.get('ownerId'), data.get('date'), data.get('time')))) {
+    if (commit(() => L.addExtraLesson(state, KIND.BIOLOGY, data.get('ownerId'), data.get('date'), data.get('time')))) {
       ui.day = data.get('date');
       closeSheet();
     }
@@ -969,12 +869,6 @@ const CHANGES = {
   charge: (input) => commit(() => L.setCharge(state, currentLesson(), input.dataset.id, Number(input.value)), renderScreen),
   'lesson-topic': (input) => commit(() => L.setProgress(state, currentLesson(), { topicId: input.value, topicDone: false })),
   'topic-done': (input) => commit(() => L.setProgress(state, currentLesson(), { topicDone: input.checked })),
-  present: (input) => commit(() => L.setPresent(state, currentLesson(), input.dataset.id, input.checked)),
-  'waltz-amount': (input) => {
-    const lesson = currentLesson();
-    const member = waltzMembers(lesson).find((item) => item.id === input.dataset.id);
-    commit(() => L.setWaltzPayment(state, lesson, member, Number(input.value)), renderScreen);
-  },
   note: renderScreen,
   topic: (input) => commit(() => {
     L.findTopic(state, input.dataset.id).done = input.checked;
@@ -983,6 +877,17 @@ const CHANGES = {
   'tax-paid': (input) => commit(() => setTaxPaid(state, input.dataset.id, input.checked && today())),
   import: importBackup,
 };
+
+// Created here because it needs the helpers above.
+const waltz = createWaltz({
+  getState: () => state, commit, render, renderSheet, openSheet, closeSheet, readDraft,
+  today, esc, money, formatDate, field, slotsEditor, segments, DAYS_SHORT, LOCALE,
+});
+Object.assign(ACTIONS, waltz.actions);
+Object.assign(SUBMITS, waltz.submits);
+
+const reminders = createReminders({ getState: () => state, esc });
+Object.assign(ACTIONS, reminders.actions);
 
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-action]');
@@ -1001,6 +906,7 @@ document.addEventListener('submit', (event) => {
 // Notes are saved while typing, so closing the app mid-sentence loses nothing.
 document.addEventListener('input', ({ target }) => {
   if (target.dataset.change === 'note') commit(() => L.setProgress(state, currentLesson(), { note: target.value.trim() }), () => {});
+  if (target.dataset.input) waltz.inputs[target.dataset.input](target);
 });
 document.addEventListener('change', (event) => {
   const { target } = event;
@@ -1011,8 +917,34 @@ document.addEventListener('change', (event) => {
 // The app can stay open in the background for days.
 document.addEventListener('visibilitychange', renderReminder);
 
+// On a new day the payments tab shows the right tax dates without a tap.
+let paymentsDay = today();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' || paymentsDay === today() || ui.tab !== TAB.PAYMENTS || sheet.open) return;
+  paymentsDay = today();
+  render();
+});
+
+// On another day the waltz tab returns to its default lesson, unless something is being edited.
+let hiddenOn = '';
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    hiddenOn ||= today();
+    return;
+  }
+  const isEditing = sheet.open || document.activeElement?.matches('input, select, textarea');
+  if (hiddenOn !== today() && isEditing) return; // Tried again on the next return.
+  if (hiddenOn && hiddenOn !== today() && ui.tab === TAB.WALTZ) {
+    waltz.showDefaultLesson();
+    render();
+    document.body.scrollTo(0, 0);
+  }
+  hiddenOn = '';
+});
+
 document.title = APP_NAME;
 initTheme();
 render();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+reminders.start();

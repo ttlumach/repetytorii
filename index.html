@@ -13,11 +13,12 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800&amp;display=swap" crossorigin>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="waltz.css">
 </head>
 <body>
   <header>
     <h1 id="title"></h1>
-    <button class="icon-button" data-action="backup" aria-label="Резервна копія">⚙︎</button>
+    <button class="icon-button" data-action="backup" aria-label="Налаштування">⚙︎</button>
   </header>
   <main id="screen"></main>
   <aside id="reminder" role="status" hidden>
@@ -25,6 +26,7 @@
     <button class="save" data-action="export">Зберегти</button>
     <button class="icon-button" data-action="hide-reminder" aria-label="Сховати до завтра">✕</button>
   </aside>
+  <aside id="undo" role="status" hidden></aside>
   <nav id="tabs"></nav>
   <dialog id="sheet"></dialog>
   <script type="module" src="app.js"></script>

@@ -19,12 +19,10 @@
   --today-ring: #f3a23c;
   --individual: #43ab62;
   --group: #f2902b;
-  --waltz: #9069d8;
   --held-bg: #e1f2fc;
   --off-bg: #dbe1d8;
   --danger: #bb3838;
   --shadow: 0 1px 2px rgb(46 92 48 / .06), 0 6px 18px rgb(62 120 60 / .08);
-  --beam: 255 244 178;
   --leaf: 24px 7px;
   --leaf-small: 16px 5px;
   --bark-dark: #7c6a45;
@@ -54,12 +52,10 @@
     --today-ring: #d9943c;
     --individual: #5cc27a;
     --group: #f59a3d;
-    --waltz: #a988ea;
     --held-bg: #15374b;
     --off-bg: #0b120e;
     --danger: #ff8a82;
     --shadow: none;
-    --beam: 255 226 150;
     --bark-dark: #4f4a34;
     --bark-light: #78714f;
     --t1a: #7fb273; --t1b: #558c58; --t1c: #477b4d; --t1d: #2f5f3e; --t1v: #a9d099;
@@ -68,8 +64,9 @@
     --t4a: #4a8060; --t4b: #2f5f49; --t4c: #285340; --t4d: #1b4032; --t4v: #76a685;
   }
 }
-html { overflow-x: clip; }
-body { position: relative; background: radial-gradient(130% 380px at 100% 0, var(--glow), transparent) no-repeat var(--bg); }
+html { background: var(--bg); }
+/* The glow scrolls with the content; isolation keeps the branch above it. */
+body { position: relative; isolation: isolate; background: radial-gradient(130% 380px at 100% 0, var(--glow), transparent) no-repeat local var(--bg); }
 
 /* The branch hangs above the title and behind the gear button. */
 .branch { position: relative; height: 180px; margin: 0 -16px -180px; overflow: hidden; z-index: -1; pointer-events: none; }
@@ -89,7 +86,6 @@ nav svg { width: 46px; height: 30px; padding: 3px 0; border-radius: 16px 5px; st
 nav [aria-current] { font-weight: 800; }
 nav [aria-current] svg { color: var(--on-soft); }
 nav button > svg { position: relative; }
-/* The highlight slides between buttons, so it is a layer of its own. */
 nav [aria-current]::before {
   content: ''; position: absolute; left: calc(50% - 23px); top: 9px; width: 46px; height: 30px; border-radius: 16px 5px; background: var(--soft);
 }
@@ -111,11 +107,10 @@ nav [aria-current]::after {
 .toolbar .plus { background: var(--sun); color: var(--on-sun); border-radius: var(--leaf-small); font-weight: 700; flex: none; margin-bottom: 8px; }
 
 .card { border-radius: var(--leaf); min-height: 60px; }
-.card[class*=" individual"], .card[class*=" group"], .card[class*=" waltz"], .card.tax { border-left: 0; }
-.card[class*=" individual"]::before, .card[class*=" group"]::before, .card[class*=" waltz"]::before, .card.tax::before {
+.card[class*=" individual"], .card[class*=" group"] { border-left: 0; }
+.card[class*=" individual"]::before, .card[class*=" group"]::before {
   content: ''; flex: none; width: 14px; height: 32px; border-radius: 100% 0; background: linear-gradient(112deg, rgb(255 255 255 / .3) 50%, transparent 50.500%) var(--kind);
 }
-.card.tax { --kind: var(--danger); }
 .card .name { font-weight: 700; }
 .card .time { font-weight: 800; }
 .mark { border-radius: 60% 12%; }
@@ -155,18 +150,6 @@ dialog::backdrop { background: rgb(14 36 22 / .48); }
   .segments [aria-pressed="true"] { color: var(--on-soft); }
   .segments [aria-pressed="true"]::before { background: var(--soft); }
   nav { box-shadow: 0 -1px 0 var(--line); }
-}
-
-/* Tab change */
-.fx-stage { position: fixed; inset: 0; z-index: 40; overflow: hidden; pointer-events: none; }
-.fx-leaf { position: absolute; top: 0; left: 0; background: center / contain no-repeat; will-change: transform, opacity; }
-.fx-beam {
-  position: absolute; top: -30%; left: 5%; width: 90%; height: 160%; will-change: transform, opacity;
-  background: linear-gradient(90deg, rgb(var(--beam) / 0) 0, rgb(var(--beam) / .5) 30%, rgb(var(--beam) / .92) 48%, rgb(var(--beam) / .4) 60%, rgb(var(--beam) / .66) 70%, rgb(var(--beam) / 0) 100%);
-}
-.fx-beam-view { left: 25%; width: 50%; opacity: .7; }
-@media (prefers-color-scheme: dark) {
-  .fx-beam { background: linear-gradient(90deg, rgb(var(--beam) / 0) 0, rgb(var(--beam) / .16) 30%, rgb(var(--beam) / .42) 48%, rgb(var(--beam) / .14) 60%, rgb(var(--beam) / .26) 70%, rgb(var(--beam) / 0) 100%); }
 }
 
 body { font-family: var(--font); }
