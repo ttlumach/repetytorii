@@ -5,7 +5,6 @@ const SERVER_URL = 'https://repetytorii-reminders.repetytorii.workers.dev';
 const SERVICE_WORKER = 'sw.js';
 const DAYS_AHEAD = 60;
 const MAX_TIMES = 500; // The server refuses longer lists.
-const WALTZ_TITLE = 'Вальс';
 const SERVER_LEAD_MS = 15 * 60 * 1000; // The server pushes this long before each time.
 const TAX_REMINDER_TIME = '10:00';
 const LOCALE = 'uk-UA';
@@ -36,29 +35,29 @@ export function lessonStart(date, time) {
 }
 
 // A lesson with any status is held, cancelled or moved away; the new time of a moved one is a separate lesson.
+// Without names: the list is only for the notification text.
 export function upcomingLessons(state, now) {
   const today = L.toIso(new Date(now));
   const until = L.addDays(today, DAYS_AHEAD);
   const biology = L.occurrences(state, L.KIND.BIOLOGY, today, until).filter((lesson) => !lesson.status);
   const waltz = L.waltzLessons(state, today, until).filter((lesson) => lesson.time)
-    .map((lesson) => ({ ...lesson, title: WALTZ_TITLE }));
+    .map((lesson) => ({ ...lesson, isWaltz: true }));
   return [...biology, ...waltz]
-    .map(({ date, time, title }) => ({ at: lessonStart(date, time), time, title }))
+    .map(({ date, time, isWaltz = false }) => ({ at: lessonStart(date, time), time, isWaltz }))
     .filter((lesson) => lesson.at > now)
     .sort((a, b) => a.at - b.at);
 }
 
 const dayMonth = (iso) => L.fromIso(iso).toLocaleDateString(LOCALE, { day: 'numeric', month: 'long' });
 
-// sw.js shows an entry with a body as it is; `at` is later than the reminder because the server pushes in advance.
+// sw.js shows the text as it is; `at` is later than the reminder because the server pushes in advance.
 export function upcomingTaxes(state, now) {
   const today = L.toIso(new Date(now));
   const until = L.addDays(today, DAYS_AHEAD);
   return taxReminders(state, today).filter(({ date }) => date <= until)
     .map(({ quarter, isDeclaration, date }) => ({
       at: lessonStart(date, TAX_REMINDER_TIME) + SERVER_LEAD_MS,
-      title: `Податки за ${quarter.number} квартал ${quarter.year}`,
-      body: `${isDeclaration ? `Подати декларацію до ${dayMonth(quarter.declareBy)}` : `Сплатити до ${dayMonth(quarter.payBy)}`}. Сума: ${quarter.total.toLocaleString(LOCALE, { maximumFractionDigits: 2 })} ₴`,
+      text: isDeclaration ? `Декларація: подати до ${dayMonth(quarter.declareBy)}` : `Податки: сплатити до ${dayMonth(quarter.payBy)}`,
     }))
     .filter(({ at }) => at > now);
 }
