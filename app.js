@@ -5,6 +5,9 @@ import { initTheme, transition } from './theme.js';
 const { KIND, TYPE, STATUS, ATTENDANCE } = L;
 const APP_NAME = 'Repetytorii';
 const STORAGE_KEY = 'repetytorii-data';
+// Always the same name, so a new copy replaces the old one in Files.
+const BACKUP_FILE_NAME = 'repetytorii.json';
+const UNSAVED_KEY = 'repetytorii-unsaved-since';
 const DEFAULT_TIME = '15:00';
 const DEFAULT_END_TIME = '16:00';
 const DEFAULT_FORMAT = 'Онлайн';
@@ -55,6 +58,7 @@ function commit(change, draw = render) {
   try {
     change();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(UNSAVED_KEY, localStorage.getItem(UNSAVED_KEY) ?? today());
   } catch (error) {
     state = JSON.parse(before);
     render();
@@ -398,7 +402,18 @@ function navigate(kind, current, to, change) {
   });
 }
 
+// The reminder stays until a copy is saved; ✕ hides it for the rest of the day.
+let reminderHiddenOn = '';
+function renderReminder() {
+  $('#reminder').hidden = reminderHiddenOn === today() || !L.isBackupDue(localStorage.getItem(UNSAVED_KEY), today());
+}
+function markBackedUp() {
+  localStorage.removeItem(UNSAVED_KEY);
+  renderReminder();
+}
+
 function renderScreen() {
+  renderReminder();
   document.body.dataset.tab = ui.tab;
   $('#title').textContent = TABS[ui.tab].title;
   $('#screen').innerHTML = SCREENS[ui.tab]();
@@ -746,16 +761,17 @@ function savePayment() {
 
 const backupSheet = () => ({
   title: 'Резервна копія',
-  body: `<p>Дані зберігаються лише на цьому телефоні. Якщо видалити застосунок, вони зникнуть. Час від часу зберігайте копію у «Файли».</p>
+  body: `<p>Дані зберігаються лише на цьому телефоні. Якщо видалити застосунок, вони зникнуть. Час від часу зберігайте копію у «Файли», щоразу в ту саму папку, і натискайте «Замінити».</p>
     <button class="primary" data-action="export">Зберегти копію</button>
     <label>Відновити з копії<input type="file" accept="application/json,.json" data-change="import"></label>`,
 });
 
 async function exportBackup() {
-  const file = new File([JSON.stringify(state)], `repetytorii-${today()}.json`, { type: 'application/json' });
+  const file = new File([JSON.stringify(state)], BACKUP_FILE_NAME, { type: 'application/json' });
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
+      markBackedUp();
     } catch (error) {
       if (error.name !== 'AbortError') alert(`Копію не збережено: ${error.message}`);
     }
@@ -766,6 +782,7 @@ async function exportBackup() {
   link.download = file.name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href));
+  markBackedUp();
 }
 
 async function importBackup(input) {
@@ -779,7 +796,9 @@ async function importBackup(input) {
     return;
   }
   if (!confirm('Замінити всі поточні дані даними з копії?')) return;
-  if (commit(() => { state = data; })) closeSheet();
+  if (!commit(() => { state = data; })) return;
+  markBackedUp();
+  closeSheet();
 }
 
 // --- Actions ---
@@ -809,6 +828,7 @@ const ACTIONS = {
   close: closeSheet,
   backup: () => openSheet(backupSheet),
   export: exportBackup,
+  'hide-reminder': () => { reminderHiddenOn = today(); renderReminder(); },
 
   'new-student': () => openSheet(studentSheet, { draft: blankStudent() }),
   'edit-student': (id) => {
@@ -987,6 +1007,9 @@ document.addEventListener('change', (event) => {
   if (target.dataset.change) CHANGES[target.dataset.change](target);
   if ('refresh' in target.dataset) { readDraft(); renderSheet(); }
 });
+
+// The app can stay open in the background for days.
+document.addEventListener('visibilitychange', renderReminder);
 
 document.title = APP_NAME;
 initTheme();

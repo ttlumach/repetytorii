@@ -47,6 +47,11 @@ export function addDays(iso, count) {
   return toIso(date);
 }
 
+// unsavedSince: the day of the first change that is not in any backup copy yet.
+const BACKUP_REMINDER_DAYS = 7;
+export const isBackupDue = (unsavedSince, today) =>
+  Boolean(unsavedSince) && today >= addDays(unsavedSince, BACKUP_REMINDER_DAYS);
+
 // Monday = 0 ... Sunday = 6
 export const weekday = (iso) => (fromIso(iso).getDay() + DAYS_IN_WEEK - 1) % DAYS_IN_WEEK;
 export const weekStart = (iso) => addDays(iso, -weekday(iso));

@@ -20,6 +20,11 @@
     <button class="icon-button" data-action="backup" aria-label="Резервна копія">⚙︎</button>
   </header>
   <main id="screen"></main>
+  <aside id="reminder" role="status" hidden>
+    <span>Час зберегти копію</span>
+    <button class="save" data-action="export">Зберегти</button>
+    <button class="icon-button" data-action="hide-reminder" aria-label="Сховати до завтра">✕</button>
+  </aside>
   <nav id="tabs"></nav>
   <dialog id="sheet"></dialog>
   <script type="module" src="app.js"></script>

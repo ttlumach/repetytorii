@@ -230,3 +230,9 @@ test('timetable is separate from the calendar and old copies still open', () => 
   delete state.timetable;
   assert.deepEqual(L.validateState(state).timetable, []);
 });
+
+test('backup reminder comes a week after the first unsaved change', () => {
+  assert.equal(L.isBackupDue(null, '2026-12-29'), false);
+  assert.equal(L.isBackupDue('2026-12-23', '2026-12-29'), false);
+  assert.equal(L.isBackupDue('2026-12-22', '2026-12-29'), true);
+});

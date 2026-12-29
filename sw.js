@@ -1,4 +1,5 @@
-const CACHE = 'repetytorii-v2';
+const CACHE = 'repetytorii-v3';
+const CACHE_PREFIX = 'repetytorii-';
 const FILES = ['./', 'index.html', 'style.css', 'theme.css', 'app.js', 'theme.js', 'logic.js', 'taxes.js', 'manifest.json', 'icon.png'];
 
 // The rounded font is cached too, so the app looks the same offline.
@@ -8,7 +9,9 @@ self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)).then(() => self.skipWaiting()));
 });
 
-self.addEventListener('activate', (event) => event.waitUntil(caches.delete('repetytorii-v1').then(() => self.clients.claim())));
+self.addEventListener('activate', (event) => event.waitUntil(caches.keys()
+  .then((keys) => Promise.all(keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE).map((key) => caches.delete(key))))
+  .then(() => self.clients.claim())));
 
 // Opens instantly from the cache; a newer version is fetched for the next launch.
 self.addEventListener('fetch', (event) => {
